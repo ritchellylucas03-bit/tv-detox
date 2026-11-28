@@ -16,7 +16,10 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
@@ -58,6 +61,9 @@ import android.widget.ScrollView;
 import android.widget.TextClock;
 import android.widget.TextView;
 
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -126,7 +132,8 @@ public class MainActivity extends Activity {
     private static final int ICON_TOP = 76, ICON_BUTTON = 72, ICON_SIZE = 40, ICON_GAP = 12; // level with the date
 
     // The Settings tile opens a small menu: the home screen's own settings, then the TV's.
-    private static final String[] SETTINGS_ITEMS = {"Wallpaper", "Brightness", "TV settings"};
+    private static final String[] SETTINGS_ITEMS = {"Wallpaper", "Foto de fundo", "Brightness", "TV settings"};
+    private static final int PICK_PHOTO = 41;
     // Android TV 11 and later (Google TV too) has no Display page, but its "Display & Sound" page holds Picture.
     private static final String[] TV_DISPLAY_SOUND = {"com.android.tv.settings",
             "com.android.tv.settings.device.displaysound.DisplaySoundActivity"};
@@ -200,7 +207,7 @@ public class MainActivity extends Activity {
         saveConfig(getIntent());
         loadFonts();
         scale = getResources().getDisplayMetrics().widthPixels / 1920f;
-        showWallpaper(wallpaper());
+        showSavedBackground();
 
         ScrollView scroller = new ScrollView(this);
         scroller.setFillViewport(true);
@@ -473,8 +480,109 @@ public class MainActivity extends Activity {
             return dot;
         }, size, wallpaper(), this::showWallpaper, which -> {
             getSharedPreferences(PREFS, 0).edit().putString("wallpaper", WALLPAPER_NAMES[which]).apply();
+            deletePhotos(); // a colour picked here replaces the photo
             showWallpaper(which);
         });
+    }
+
+    // Photo wallpaper. A photo picked on the TV is copied into the app's own storage. A file named
+    // fundo.jpg pushed to the app's external folder with adb also works, for TVs with no file picker.
+    private File pickedPhoto() {
+        return new File(getFilesDir(), "fundo.img");
+    }
+
+    private File pushedPhoto() {
+        File dir = getExternalFilesDir(null);
+        return dir == null ? null : new File(dir, "fundo.jpg");
+    }
+
+    private void deletePhotos() {
+        pickedPhoto().delete();
+        File pushed = pushedPhoto();
+        if (pushed != null) pushed.delete();
+    }
+
+    private void showSavedBackground() {
+        Drawable photo = photo(pickedPhoto());
+        if (photo == null) photo = photo(pushedPhoto());
+        if (photo != null) getWindow().setBackgroundDrawable(photo);
+        else showWallpaper(wallpaper());
+    }
+
+    // The photo cropped to fill the screen and darkened a little so the labels stay readable.
+    // Returns null if there is no file or it isn't a picture that can be read.
+    private Drawable photo(File file) {
+        if (file == null || !file.isFile()) return null;
+        try {
+            int w = getResources().getDisplayMetrics().widthPixels, h = getResources().getDisplayMetrics().heightPixels;
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(file.getPath(), o);
+            if (o.outWidth <= 0 || o.outHeight <= 0) return null;
+            int sample = 1;
+            while ((o.outWidth / (sample * 2) >= w && o.outHeight / (sample * 2) >= h)
+                    || (long) (o.outWidth / sample) * (o.outHeight / sample) > 4L * w * h) sample *= 2;
+            o.inJustDecodeBounds = false;
+            o.inSampleSize = sample;
+            Bitmap src = BitmapFactory.decodeFile(file.getPath(), o);
+            if (src == null) return null;
+            Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(out);
+            float zoom = Math.max((float) w / src.getWidth(), (float) h / src.getHeight());
+            float dw = src.getWidth() * zoom, dh = src.getHeight() * zoom;
+            canvas.drawBitmap(src, null, new RectF((w - dw) / 2, (h - dh) / 2, (w + dw) / 2, (h + dh) / 2),
+                    new Paint(Paint.FILTER_BITMAP_FLAG));
+            canvas.drawColor(0x55000000);
+            src.recycle();
+            return new BitmapDrawable(getResources(), out);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private void showPhotoMenu() {
+        panel("Foto de fundo", Arrays.asList("Escolher foto", "Remover foto"), which -> {
+            if (which == 0) {
+                Intent i = new Intent(Intent.ACTION_GET_CONTENT).setType("image/*")
+                        .addCategory(Intent.CATEGORY_OPENABLE);
+                try { startActivityForResult(i, PICK_PHOTO); }
+                catch (Exception e) { toast("Nenhum seletor de fotos encontrado"); }
+            } else {
+                deletePhotos();
+                showSavedBackground();
+            }
+        });
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != PICK_PHOTO || result != RESULT_OK || data == null || data.getData() == null) return;
+        final Uri uri = data.getData();
+        // Copied off the main thread: a large photo on a slow USB stick takes a while.
+        new Thread(() -> {
+            File tmp = new File(getFilesDir(), "fundo.tmp");
+            boolean copied = false;
+            try (InputStream in = getContentResolver().openInputStream(uri);
+                    OutputStream out = new FileOutputStream(tmp)) {
+                byte[] buf = new byte[65536];
+                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                copied = true;
+            } catch (Exception ignored) {}
+            final boolean ok = copied;
+            runOnUiThread(() -> {
+                // The old photo is only replaced once the new one has been read as a picture.
+                if (ok && photo(tmp) != null && tmp.renameTo(pickedPhoto())) showSavedBackground();
+                else {
+                    tmp.delete();
+                    toast("N\u00e3o foi poss\u00edvel usar essa foto");
+                }
+            });
+        }).start();
+    }
+
+    private void toast(String message) {
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show();
     }
 
     // A glow colour made solid over the base, three times as strong, so a small dot shows it.
@@ -782,6 +890,7 @@ public class MainActivity extends Activity {
             final String[] items = list.toArray(new String[0]);
             dropdown(tile(SETTINGS), items, which -> {
                 if ("Wallpaper".equals(items[which])) showWallpapers();
+                else if ("Foto de fundo".equals(items[which])) showPhotoMenu();
                 else if ("Brightness".equals(items[which])) openBrightness();
                 else openTvSettings();
             });
@@ -1031,7 +1140,10 @@ public class MainActivity extends Activity {
                 }
                 @Override public void onNothingSelected(android.widget.AdapterView<?> p) {}
             });
-            d.setOnCancelListener(x -> preview.at(selected));
+            d.setOnCancelListener(x -> {
+                preview.at(selected);
+                showSavedBackground(); // back to the photo, if there is one
+            });
         }
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, 0, 1f);
         lp.topMargin = px(36);
