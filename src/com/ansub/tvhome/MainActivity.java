@@ -497,6 +497,7 @@ public class MainActivity extends Activity {
     }
 
     private void deletePhotos() {
+        prefs().edit().remove("sys_wallpaper").apply();
         pickedPhoto().delete();
         File pushed = pushedPhoto();
         if (pushed != null) pushed.delete();
@@ -505,8 +506,27 @@ public class MainActivity extends Activity {
     private void showSavedBackground() {
         Drawable photo = photo(pickedPhoto());
         if (photo == null) photo = photo(pushedPhoto());
-        if (photo != null) getWindow().setBackgroundDrawable(photo);
-        else showWallpaper(wallpaper());
+        if (photo != null) {
+            getWindow().setBackgroundDrawable(photo);
+            shareWithSystem(photo);
+        } else showWallpaper(wallpaper());
+    }
+
+    // The Settings side panel shows the system wallpaper behind it, not this window. So the same photo is
+    // also saved as the system wallpaper, once per photo. Any failure is ignored.
+    private void shareWithSystem(Drawable photo) {
+        try {
+            File f = pickedPhoto().isFile() ? pickedPhoto() : pushedPhoto();
+            if (f == null || !(photo instanceof BitmapDrawable)) return;
+            String sig = f.getPath() + ":" + f.lastModified() + ":" + f.length();
+            if (sig.equals(prefs().getString("sys_wallpaper", null))) return;
+            final Bitmap bmp = ((BitmapDrawable) photo).getBitmap();
+            prefs().edit().putString("sys_wallpaper", sig).apply();
+            new Thread(() -> {
+                try { android.app.WallpaperManager.getInstance(getApplicationContext()).setBitmap(bmp); }
+                catch (Throwable t) { }
+            }).start();
+        } catch (Throwable t) { }
     }
 
     // The photo cropped to fill the screen and darkened a little so the labels stay readable.
