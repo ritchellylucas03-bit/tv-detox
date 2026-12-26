@@ -123,6 +123,8 @@ public class MainActivity extends Activity {
 
     // Layout is designed at 1920x1080 and scaled to the TV's real UI size by px().
     private static final int MARGIN = 96, GAP = 36, RADIUS = 26;
+    // White glass tiles: resting and focused colour, and the dark ink used on them.
+    private static final int TILE_REST = 0xCCFFFFFF, TILE_FOCUS = 0xF5FFFFFF, INK = 0xFF3C4043;
     // The focus lift: the tile grows, rises, brightens and rounds off a little, then settles.
     // Long enough to read as motion, short enough that a run of d-pad presses never feels behind.
     private static final int FOCUS_MS = 180, RADIUS_UP = 10;
@@ -659,16 +661,11 @@ public class MainActivity extends Activity {
         for (String pkg : apps) {
             Intent li = launchIntent(pm, pkg);
             if (li == null) continue;
-            Drawable banner = null;
-            try {
-                banner = pm.getActivityBanner(li);
-                if (banner == null) banner = pm.getApplicationBanner(pkg);
-            } catch (Exception ignored) {}
+            Drawable banner = null; // white tiles with the app's own logo, never the TV banner
             String label = pkg;
             try { label = pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString(); } catch (Exception ignored) {}
-            // Apps without a TV banner get a plain tile with their normal icon.
             Drawable icon = null;
-            if (banner == null) try { icon = pm.getApplicationIcon(pkg); } catch (Exception ignored) {}
+            try { icon = pm.getApplicationIcon(pkg); } catch (Exception ignored) {}
             int i = rowApps.size();
             rowApps.add(pkg);
             addTile(root, pkg, label, banner, null, icon, gridX(i), gridY(i), w, h);
@@ -680,8 +677,13 @@ public class MainActivity extends Activity {
         List<TvInputInfo> inputs = hdmiInputs();
         int room = PER_ROW - 2 - (store ? 1 : 0);
         if (inputs.size() > room) inputs = inputs.subList(0, room);
-        if (store)
-            addTile(root, PLAY_STORE, "Play Store", null, LineIcon.PLAY, null, m + col++ * (w + g), bottomTop, w, h);
+        if (store) {
+            // The store's own logo, like the other apps; the line icon only if it can't be read.
+            Drawable storeIcon = null;
+            try { storeIcon = pm.getApplicationIcon(PLAY_STORE); } catch (Exception ignored) {}
+            addTile(root, PLAY_STORE, "Play Store", null, storeIcon == null ? LineIcon.PLAY : null, storeIcon,
+                    m + col++ * (w + g), bottomTop, w, h);
+        }
         for (TvInputInfo in : inputs)
             addTile(root, in.getId(), inputLabel(in), null, LineIcon.HDMI, null, m + col++ * (w + g), bottomTop, w, h);
         addTile(root, SETTINGS, Strings.t("Settings"), null, LineIcon.SETTINGS, null, m + col++ * (w + g), bottomTop, w, h);
@@ -692,7 +694,7 @@ public class MainActivity extends Activity {
         List<Integer> quick = quickList();
         int ib = px(ICON_BUTTON), ig = px(ICON_GAP);
         // The last icon's right edge lines up with the apps' (its focus circle sticks out past them).
-        int qx = getResources().getDisplayMetrics().widthPixels - m + (ib - px(ICON_SIZE)) / 2
+        int qx = getResources().getDisplayMetrics().widthPixels - m
                 - (quick.size() + 1) * ib - quick.size() * ig;
         for (int q : quick) {
             addIcon(QUICK + QUICK_NAMES[q], Strings.t(QUICK_LABELS[q]), new LineIcon(QUICK_ICONS[q]), qx);
@@ -723,24 +725,34 @@ public class MainActivity extends Activity {
             card.addView(iv, new FrameLayout.LayoutParams(-1, -1));
         } else {
             // Quiet "glass" tile: icon above label.
-            bg.setColor(0x13FFFFFF);
-            bg.setStroke(Math.max(1, px(2)), 0x17FFFFFF);
+            bg.setColor(TILE_REST);
+            bg.setStroke(Math.max(1, px(2)), 0x66FFFFFF);
             LinearLayout inner = new LinearLayout(this);
             inner.setOrientation(LinearLayout.VERTICAL);
             inner.setGravity(Gravity.CENTER);
             ImageView iv = new ImageView(this);
-            int size = lineIcon != null ? px(44) : px(64);
-            if (lineIcon != null) iv.setImageDrawable(new LineIcon(lineIcon));
-            else if (appIcon != null) iv.setImageDrawable(fit(appIcon, size, size));
+            int size = lineIcon != null ? px(44) : px(76);
+            if (lineIcon != null) {
+                iv.setImageDrawable(new LineIcon(lineIcon));
+                iv.setColorFilter(INK, android.graphics.PorterDuff.Mode.SRC_IN);
+            } else if (appIcon != null) {
+                iv.setImageDrawable(fullIcon(appIcon, size));
+                iv.setClipToOutline(true);
+                iv.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                    @Override public void getOutline(View v, android.graphics.Outline o) {
+                        o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), px(16));
+                    }
+                });
+            }
             inner.addView(iv, new LinearLayout.LayoutParams(size, size));
-            TextView t = text(px(24), 0xE0FFFFFF, regular);
+            TextView t = text(px(22), INK, regular);
             t.setText(label);
             t.setSingleLine(true);
             t.setEllipsize(android.text.TextUtils.TruncateAt.END);
             t.setGravity(Gravity.CENTER);
             t.setPadding(px(16), 0, px(16), 0);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-            lp.topMargin = px(12);
+            lp.topMargin = px(10);
             inner.addView(t, lp);
             card.addView(inner, new FrameLayout.LayoutParams(-1, -1));
         }
@@ -760,7 +772,7 @@ public class MainActivity extends Activity {
         final boolean glass = banner == null;
         card.setOnFocusChangeListener((v, has) -> {
             if (has) focusedKey = key;
-            lift(v, bg, has, glass ? 0x13FFFFFF : 0xFF1E1A1C, glass ? 0x38FFFFFF : 0xFF1E1A1C,
+            lift(v, bg, has, glass ? TILE_REST : 0xFF1E1A1C, glass ? TILE_FOCUS : 0xFF1E1A1C,
                     px(RADIUS), px(RADIUS + RADIUS_UP));
             if (caption != null) {
                 caption.animate().cancel();
@@ -876,17 +888,18 @@ public class MainActivity extends Activity {
         FrameLayout card = new FrameLayout(this);
         final GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.OVAL);
-        bg.setColor(Color.TRANSPARENT);
+        bg.setColor(TILE_REST);
         card.setBackground(bg);
         ImageView iv = new ImageView(this);
         iv.setImageDrawable(icon);
+        iv.setColorFilter(INK, android.graphics.PorterDuff.Mode.SRC_IN);
         card.addView(iv, new FrameLayout.LayoutParams(size, size, Gravity.CENTER));
         card.setFocusable(true);
         card.setTag(key);
         card.setContentDescription(label);
         card.setOnFocusChangeListener((v, has) -> {
             if (has) focusedKey = key;
-            lift(v, bg, has, Color.TRANSPARENT, 0x38FFFFFF, 0, 0);
+            lift(v, bg, has, TILE_REST, TILE_FOCUS, 0, 0);
         });
         card.setOnClickListener(v -> open(key));
         FrameLayout wrap = new FrameLayout(this);
@@ -1643,6 +1656,27 @@ public class MainActivity extends Activity {
 
     // Draws a banner once into a tile-sized bitmap (center-cropped). Some apps ship huge banners
     // that Android 9 refuses to draw ("Canvas: trying to draw too large bitmap"); this also saves RAM.
+    // An app's own logo filling the whole square: for adaptive icons the two layers are drawn without the
+    // system mask and without the empty border, so the logo reaches the edges.
+    private Drawable fullIcon(Drawable d, int s) {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 26 && d instanceof android.graphics.drawable.AdaptiveIconDrawable) {
+                android.graphics.drawable.AdaptiveIconDrawable a = (android.graphics.drawable.AdaptiveIconDrawable) d;
+                Bitmap b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+                Canvas c = new Canvas(b);
+                int big = Math.round(s * 1.5f), off = -(big - s) / 2;
+                Drawable[] layers = {a.getBackground(), a.getForeground()};
+                for (Drawable l : layers) {
+                    if (l == null) continue;
+                    l.setBounds(off, off, off + big, off + big);
+                    l.draw(c);
+                }
+                return new BitmapDrawable(getResources(), b);
+            }
+        } catch (Throwable ignored) {}
+        return fit(d, s, s);
+    }
+
     private Drawable fit(Drawable d, int w, int h) {
         try {
             Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
