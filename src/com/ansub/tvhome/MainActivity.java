@@ -246,6 +246,7 @@ public class MainActivity extends Activity {
         root.addView(moveHint, at(px(MARGIN), px(ROW1_TOP - 64), -2, -2));
 
         setContentView(scroller);
+        autostart();
 
         IntentFilter f = new IntentFilter();
         f.addAction(Intent.ACTION_PACKAGE_ADDED);
@@ -512,6 +513,44 @@ public class MainActivity extends Activity {
             getWindow().setBackgroundDrawable(photo);
             shareWithSystem(photo);
         } else showWallpaper(wallpaper());
+    }
+
+    // Opens one app when the box has just been turned on or restarted, and only then. The app is named in a
+    // one-line file, autostart.txt, in this app's folder (adb push it there; delete it to turn this off).
+    // The name is copied into the app's own settings the next time Home is pressed, because the shared
+    // storage may not be ready yet right at boot. The first run after an install only notes the boot
+    // number, so installing never opens the app.
+    private void autostart() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT < 24) return;
+            int boot = Settings.Global.getInt(getContentResolver(), Settings.Global.BOOT_COUNT, -1);
+            int saved = prefs().getInt("boot", -1);
+            boolean fresh = boot >= 0 && saved >= 0 && boot != saved;
+            if (boot >= 0 && boot != saved) prefs().edit().putInt("boot", boot).apply();
+            if (fresh) {
+                final String pkg = prefs().getString("autostart", null);
+                if (pkg == null) return;
+                final Intent li = launchIntent(getPackageManager(), pkg);
+                if (li == null) return;
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                    try { startActivity(li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); } catch (Throwable ignored) {}
+                }, 2000);
+                return;
+            }
+            File dir = getExternalFilesDir(null);
+            if (dir == null) return;
+            File f = new File(dir, "autostart.txt");
+            if (f.isFile()) {
+                java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(f));
+                try {
+                    String line = r.readLine();
+                    if (line != null && line.trim().length() > 0)
+                        prefs().edit().putString("autostart", line.trim()).apply();
+                } finally { r.close(); }
+            } else if (android.os.Environment.MEDIA_MOUNTED.equals(android.os.Environment.getExternalStorageState(dir))) {
+                prefs().edit().remove("autostart").apply();
+            }
+        } catch (Throwable ignored) {}
     }
 
     // The Settings side panel shows the system wallpaper behind it, not this window. So the same photo is
